@@ -1,0 +1,100 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- WinExe = GUI subsystem: no console window flashes on double-click. We
+         attach to the parent terminal for command-line use and allocate an
+         on-demand console from the tray menu (see ConsoleHost). -->
+    <OutputType>WinExe</OutputType>
+    <!-- net8.0-windows: WinFsp.Net is Windows-only. The tray icon is implemented
+         directly on the Win32 shell API (no WinForms), so we don't pull in
+         System.Windows.Forms / System.Drawing. -->
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>sni-drive</AssemblyName>
+    <RootNamespace>SniDrive</RootNamespace>
+    <!-- Bake the tray icon into the exe (also shows in Explorer). Loaded at
+         runtime from the exe's own module, so it survives single-file publish. -->
+    <ApplicationIcon>sni-drive.ico</ApplicationIcon>
+    <Platforms>AnyCPU;x64</Platforms>
+    <!-- WinFsp.Net's Fsp assembly is x64; runtime mount also requires the native WinFsp runtime. -->
+    <PlatformTarget>x64</PlatformTarget>
+
+  </PropertyGroup>
+
+  <!-- Publish defaults: applied only when actually publishing, so `dotnet build`
+       and `dotnet run` keep the fast framework-dependent dev loop. A bare
+       `dotnet publish -c Release` produces one self-contained sni-drive.exe with
+       the .NET runtime bundled; the only external dependency is the WinFsp
+       runtime.
+
+       Trimming is ON now that WinForms is gone. AOT is still OFF: WinFsp.Net's
+       native callback binding and the gRPC/protobuf client use reflection that
+       AOT cannot resolve. For the same reason, the reflection-heavy assemblies
+       are rooted below so the trimmer does not strip types they look up by name
+       at runtime. The trimmed exe MUST be tested on hardware, not just built. -->
+  <PropertyGroup Condition="'$(_IsPublishing)' == 'true'">
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+    <!-- Surface trim warnings so reflection hazards are visible at publish. -->
+    <SuppressTrimAnalysisWarnings>false</SuppressTrimAnalysisWarnings>
+  </PropertyGroup>
+
+  <!-- Keep reflection-dependent assemblies whole; trimming them by member is
+       what would break WinFsp.Net's interop and gRPC's runtime type lookups. -->
+  <ItemGroup Condition="'$(_IsPublishing)' == 'true'">
+    <TrimmerRootAssembly Include="winfsp-msil" />
+    <TrimmerRootAssembly Include="Grpc.Net.Client" />
+    <TrimmerRootAssembly Include="Grpc.Core.Api" />
+    <TrimmerRootAssembly Include="Google.Protobuf" />
+    <TrimmerRootAssembly Include="sni-drive" />
+  </ItemGroup>
+
+  <!-- WinFsp.Net's CheckVersion() calls FileVersionInfo.GetVersionInfo on its
+       own Assembly.Location, which is EMPTY inside a single-file bundle and
+       throws "path is empty". Keep winfsp-msil.dll as a loose file next to the
+       exe so it has a real on-disk location. (It is the only managed dependency
+       that must stay external; the .NET runtime is still bundled.) -->
+  <Target Name="ExcludeWinFspFromSingleFile"
+          AfterTargets="ComputeResolvedFilesToPublishList"
+          Condition="'$(_IsPublishing)' == 'true'">
+    <ItemGroup>
+      <ResolvedFileToPublish Update="@(ResolvedFileToPublish)">
+        <ExcludeFromSingleFile Condition="'%(FileName)' == 'winfsp-msil'">true</ExcludeFromSingleFile>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <!-- gRPC client generated from the vendored sni.proto -->
+    <PackageReference Include="Google.Protobuf" Version="3.27.2" />
+    <PackageReference Include="Grpc.Net.Client" Version="2.63.0" />
+    <PackageReference Include="Grpc.Tools" Version="2.64.0">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+
+    <!-- Official WinFsp managed binding (Fsp namespace). Builds standalone;
+         the native WinFsp runtime must be installed on the machine to mount.
+         IMPORTANT: this version must match the installed WinFsp runtime's major.minor
+         (the 2.x binding refuses to load a mismatched native DLL). Pinned to 2.1
+         to match the WinFsp 2.1 runtime; bump both together if you upgrade WinFsp. -->
+    <PackageReference Include="WinFsp.Net" Version="2.1.25156" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Protobuf Include="..\..\protos\sni.proto" GrpcServices="Client">
+      <Link>protos\sni.proto</Link>
+    </Protobuf>
+  </ItemGroup>
+
+
+</Project>

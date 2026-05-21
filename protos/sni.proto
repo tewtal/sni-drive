@@ -1,0 +1,172 @@
+// Subset of alttpo/sni protos/sni/sni.proto, vendored for sni-drive.
+// Contains only the Devices and DeviceFilesystem services and the messages
+// they require. Field numbers and names match upstream exactly, so this is
+// wire-compatible with the full SNI gRPC server.
+//
+// Upstream: https://github.com/alttpo/sni/blob/main/protos/sni/sni.proto
+syntax = "proto3";
+
+option go_package = "github.com/alttpo/sni/protos/sni";
+option csharp_namespace = "SNI";
+option java_package = "com.github.alttpo.sni";
+
+// NOTE: upstream sni.proto has NO `package` declaration, so services are
+// registered as plain "Devices" / "DeviceFilesystem". Do not add a package
+// here or the gRPC method paths won't match SNI (Unimplemented errors).
+
+// ---------------------------------------------------------------------------
+// Shared enums
+// ---------------------------------------------------------------------------
+
+enum AddressSpace {
+  FxPakPro = 0;
+  SnesABus = 1;
+  Raw = 2;
+}
+
+enum DeviceCapability {
+  None = 0;
+  ReadMemory = 1;
+  WriteMemory = 2;
+  ExecuteASM = 3;
+  ResetSystem = 4;
+  PauseUnpauseEmulation = 5;
+  PauseToggleEmulation = 6;
+  ResetToMenu = 7;
+  FetchFields = 8;
+
+  ReadDirectory = 10;
+  MakeDirectory = 11;
+  RemoveFile = 12;
+  RenameFile = 13;
+  PutFile = 14;
+  GetFile = 15;
+  BootFile = 16;
+
+  NWACommand = 20;
+}
+
+enum DirEntryType {
+  Directory = 0;
+  File = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Devices service
+// ---------------------------------------------------------------------------
+
+message DevicesRequest {
+  repeated string kinds = 1;
+}
+
+message DevicesResponse {
+  message Device {
+    string uri = 1;
+    string displayName = 2;
+    string kind = 3;
+    repeated DeviceCapability capabilities = 4;
+    AddressSpace defaultAddressSpace = 5;
+    string system = 6 [deprecated = true];
+  }
+  repeated Device devices = 1;
+}
+
+service Devices {
+  rpc ListDevices(DevicesRequest) returns (DevicesResponse);
+}
+
+// ---------------------------------------------------------------------------
+// DeviceFilesystem service
+// ---------------------------------------------------------------------------
+
+message ReadDirectoryRequest {
+  string uri = 1;
+  string path = 2;
+}
+
+message DirEntry {
+  string name = 1;
+  DirEntryType type = 2;
+}
+
+message ReadDirectoryResponse {
+  string uri = 1;
+  string path = 2;
+  repeated DirEntry entries = 3;
+}
+
+message MakeDirectoryRequest {
+  string uri = 1;
+  string path = 2;
+}
+
+message MakeDirectoryResponse {
+  string uri = 1;
+  string path = 2;
+}
+
+message RemoveFileRequest {
+  string uri = 1;
+  string path = 2;
+}
+
+message RemoveFileResponse {
+  string uri = 1;
+  string path = 2;
+}
+
+message RenameFileRequest {
+  string uri = 1;
+  string path = 2;
+  string newFilename = 3;
+}
+
+message RenameFileResponse {
+  string uri = 1;
+  string path = 2;
+  string newFilename = 3;
+}
+
+message PutFileRequest {
+  string uri = 1;
+  string path = 2;
+  bytes data = 3;
+}
+
+message PutFileResponse {
+  string uri = 1;
+  string path = 2;
+  uint32 size = 3;
+}
+
+message GetFileRequest {
+  string uri = 1;
+  string path = 2;
+}
+
+message GetFileResponse {
+  string uri = 1;
+  string path = 2;
+  uint32 size = 3;
+  bytes data = 4;
+}
+
+message BootFileRequest {
+  string uri = 1;
+  string path = 2;
+}
+
+message BootFileResponse {
+  string uri = 1;
+  string path = 2;
+}
+
+service DeviceFilesystem {
+  rpc ReadDirectory(ReadDirectoryRequest) returns (ReadDirectoryResponse);
+  rpc MakeDirectory(MakeDirectoryRequest) returns (MakeDirectoryResponse);
+  rpc RemoveFile(RemoveFileRequest) returns (RemoveFileResponse);
+  rpc RenameFile(RenameFileRequest) returns (RenameFileResponse);
+  rpc PutFile(PutFileRequest) returns (PutFileResponse);
+  rpc GetFile(GetFileRequest) returns (GetFileResponse);
+  rpc BootFile(BootFileRequest) returns (BootFileResponse);
+}
