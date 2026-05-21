@@ -1,8 +1,14 @@
 # sni-drive
 
-Mount an **sd2snes / FXPak Pro** SD card as a regular Windows drive letter, backed
-by [SNI](https://github.com/alttpo/sni)'s gRPC `DeviceFilesystem` service over
-USB (usb2snes protocol).
+Experimental Windows utility for mounting an **sd2snes / FXPak Pro** SD card as
+a regular Windows drive letter through [SNI](https://github.com/alttpo/sni).
+
+The core workflow works, but it has not been broadly hardware-tested yet. Keep
+backups of anything important on the SD card and verify behavior on non-critical
+data first.
+
+`sni-drive` uses SNI's gRPC `DeviceFilesystem` service over USB (usb2snes
+protocol).
 
 When an sd2snes/FXPak is connected and SNI is running, `sni-drive` mounts the SD
 card at a drive letter (default `S:\`). You can then browse, copy ROMs, create
@@ -14,7 +20,7 @@ disappears; plug it back in and it remounts automatically.
 ## Requirements
 
 - **Windows x64**.
-- **[WinFsp](https://winfsp.org/) runtime** installed (free, ~2 MB). `sni-drive`
+- **[WinFsp](https://winfsp.dev/) runtime** installed (free, ~2 MB). `sni-drive`
   is a user-mode filesystem that runs on top of WinFsp.
 - **[SNI](https://github.com/alttpo/sni) running** with an sd2snes/FXPak Pro
   connected over USB. SNI exposes its gRPC server on `localhost:8191` by default.
@@ -128,6 +134,26 @@ The build does **not** require WinFsp to be installed (the managed `WinFsp.Net`
 binding is enough to compile); the WinFsp **runtime** is only needed to actually
 mount at runtime.
 
+## GitHub releases
+
+GitHub Actions automates the same publish flow described above.
+
+- Pushing a tag that matches `v*` (for example `v0.1.0`) builds the Windows x64
+  publish output, packages `sni-drive.exe`, `winfsp-msil.dll`, `README.md`, and
+  `LICENSE` into a zip, writes `SHA256SUMS.txt`, and attaches both files to a
+  GitHub Release.
+- Running the `Release` workflow manually from the Actions tab builds the same
+  zip and checksum as a downloadable workflow artifact without creating a GitHub
+  Release.
+- Tags containing `-` (for example `v0.2.0-rc1`) are published as prereleases.
+
+Typical release flow:
+
+```
+git tag v0.1.0
+git push origin v0.1.0
+```
+
 ## How it works
 
 ```
@@ -226,3 +252,7 @@ src/SniDrive/
   Fs/DirCache.cs                 short-TTL directory listing cache
   Fs/ContentCache.cs             shared path-keyed whole-file content cache
 ```
+
+## License
+
+MIT. See `LICENSE`.

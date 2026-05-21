@@ -12,8 +12,14 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
+        <Description>Mount an sd2snes / FXPak Pro SD card as a Windows drive letter via SNI's gRPC DeviceFilesystem service.</Description>
+        <Authors>Thomas Backmark</Authors>
+        <Company>Thomas Backmark</Company>
     <AssemblyName>sni-drive</AssemblyName>
+        <Product>sni-drive</Product>
     <RootNamespace>SniDrive</RootNamespace>
+        <PackageLicenseExpression>MIT</PackageLicenseExpression>
+        <Copyright>Copyright (c) 2026 Thomas Backmark</Copyright>
     <!-- Bake the tray icon into the exe (also shows in Explorer). Loaded at
          runtime from the exe's own module, so it survives single-file publish. -->
     <ApplicationIcon>sni-drive.ico</ApplicationIcon>
