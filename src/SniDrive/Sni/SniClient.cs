@@ -7,13 +7,14 @@ namespace SniDrive.Sni;
 
 /// <summary>
 /// Thin wrapper around the SNI gRPC channel exposing the Devices and
-/// DeviceFilesystem operations sni-drive needs. All filesystem calls target a
-/// single device URI bound at construction.
+/// DeviceFilesystem/DeviceControl operations sni-drive needs. All device calls
+/// target a single device URI bound by the caller.
 /// </summary>
 public sealed class SniClient : IDisposable
 {
     private readonly GrpcChannel _channel;
     private readonly Devices.DevicesClient _devices;
+    private readonly DeviceControl.DeviceControlClient _control;
     private readonly DeviceFilesystem.DeviceFilesystemClient _fs;
 
     public SniClient(string endpoint)
@@ -25,6 +26,7 @@ public sealed class SniClient : IDisposable
             MaxSendMessageSize = 64 * 1024 * 1024,
         });
         _devices = new Devices.DevicesClient(_channel);
+        _control = new DeviceControl.DeviceControlClient(_channel);
         _fs = new DeviceFilesystem.DeviceFilesystemClient(_channel);
     }
 
@@ -94,6 +96,17 @@ public sealed class SniClient : IDisposable
 
     public Task RenameFileAsync(string uri, string path, string newPath, CancellationToken ct = default)
         => _fs.RenameFileAsync(new RenameFileRequest { Uri = uri, Path = path, NewFilename = newPath }, cancellationToken: ct).ResponseAsync;
+
+    public Task BootFileAsync(string uri, string path, CancellationToken ct = default)
+        => _fs.BootFileAsync(new BootFileRequest { Uri = uri, Path = path }, cancellationToken: ct).ResponseAsync;
+
+    // --- Device control operations, bound to a device URI -------------------
+
+    public Task ResetSystemAsync(string uri, CancellationToken ct = default)
+        => _control.ResetSystemAsync(new ResetSystemRequest { Uri = uri }, cancellationToken: ct).ResponseAsync;
+
+    public Task ResetToMenuAsync(string uri, CancellationToken ct = default)
+        => _control.ResetToMenuAsync(new ResetToMenuRequest { Uri = uri }, cancellationToken: ct).ResponseAsync;
 
     public void Dispose() => _channel.Dispose();
 }

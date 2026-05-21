@@ -7,14 +7,17 @@ The core workflow works, but it has not been broadly hardware-tested yet. Keep
 backups of anything important on the SD card and verify behavior on non-critical
 data first.
 
-`sni-drive` uses SNI's gRPC `DeviceFilesystem` service over USB (usb2snes
-protocol).
+`sni-drive` uses SNI's gRPC `DeviceFilesystem` and `DeviceControl` services over
+USB (usb2snes protocol).
 
 When an sd2snes/FXPak is connected and SNI is running, `sni-drive` mounts the SD
 card at a drive letter (default `S:\`). You can then browse, copy ROMs, create
 folders, rename, and delete files in Explorer or any program — the operations are
 translated to SNI's `ReadDirectory` / `GetFile` / `PutFile` / `MakeDirectory` /
-`RemoveFile` / `RenameFile` gRPC calls. Unplug the device and the drive
+`RemoveFile` / `RenameFile` gRPC calls. A few control shortcuts are also exposed:
+renaming a ROM by appending `.boot` boots it without renaming it, and writing
+`reset.sni` or `menu.sni` in the root sends SNI reset/reset-to-menu commands
+without creating those files. Unplug the device and the drive
 disappears; plug it back in and it remounts automatically.
 
 ## Requirements
@@ -181,6 +184,11 @@ Explorer / any app
   dirty. A single `PutFile` uploads the whole file when the handle is cleaned up
   or flushed. This matches SNI's whole-file write model and avoids re-uploading on
   every 64 KB write Explorer issues.
+- **Control shortcuts** — appending `.boot` to a filename in a rename calls SNI's
+  `BootFile` for the original path and then rejects the actual rename so the SD
+  card name stays unchanged. Writing `/reset.sni` or `/menu.sni` creates a
+  virtual, write-only command file that discards the data and calls
+  `ResetSystem` or `ResetToMenu` once on flush/cleanup.
 - **Directory listings** are cached for ~1 s to keep Explorer responsive over
   slow USB; the cache is invalidated on any mutation.
 
@@ -237,7 +245,7 @@ These stem from what the SNI filesystem protocol exposes, not from `sni-drive`:
 
 ```
 sni-drive.sln
-protos/sni.proto                 vendored subset of alttpo/sni (Devices + DeviceFilesystem)
+protos/sni.proto                 vendored subset of alttpo/sni (Devices + control/fs)
 src/SniDrive/
   Program.cs                     entrypoint, CLI, selftest, lifecycle
   Config.cs                      argument parsing + defaults (tray by default)
@@ -245,7 +253,7 @@ src/SniDrive/
   ConsoleHost.cs                 attach/alloc/show/hide the console (WinExe)
   MountManager.cs                attach→mount / detach→unmount wiring
   TrayHost.cs                    Win32 system-tray UI + menu (no WinForms)
-  Sni/SniClient.cs               gRPC channel + Devices/DeviceFilesystem calls
+  Sni/SniClient.cs               gRPC channel + Devices/control/filesystem calls
   Sni/DeviceWatcher.cs           polling + attach/detach events
   Fs/SnesFileSystem.cs           WinFsp FileSystemBase implementation
   Fs/FileNode.cs                 per-handle buffer (buffer-and-flush)

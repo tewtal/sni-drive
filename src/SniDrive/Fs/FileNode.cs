@@ -1,5 +1,12 @@
 namespace SniDrive.Fs;
 
+public enum VirtualFileCommand
+{
+    None,
+    ResetSystem,
+    ResetToMenu,
+}
+
 /// <summary>
 /// Per-open-handle state for a file or directory. WinFsp hands this back to us
 /// as the <c>FileNode</c> context on every callback for the handle.
@@ -20,11 +27,15 @@ public sealed class FileNode
 
     public bool IsDirectory { get; init; }
 
+    public VirtualFileCommand VirtualCommand { get; init; }
+
     /// <summary>File contents once loaded. Null until first read or for freshly created files.</summary>
     private byte[]? _data;
 
     /// <summary>Set when the buffer differs from what is on the card.</summary>
     public bool Dirty { get; private set; }
+
+    private bool _virtualCommandExecuted;
 
     /// <summary>True once <see cref="_data"/> has been populated (fetched or created).</summary>
     public bool Loaded => _data is not null;
@@ -43,6 +54,28 @@ public sealed class FileNode
         {
             _data = Array.Empty<byte>();
             Dirty = true;
+        }
+    }
+
+    /// <summary>Record a write to a virtual command file without retaining data.</summary>
+    public void MarkVirtualWrite()
+    {
+        lock (_lock)
+        {
+            Dirty = true;
+        }
+    }
+
+    /// <summary>Consume a pending virtual command exactly once per open handle.</summary>
+    public bool TryConsumeVirtualCommand()
+    {
+        lock (_lock)
+        {
+            if (VirtualCommand == VirtualFileCommand.None || _virtualCommandExecuted || !Dirty)
+                return false;
+            _virtualCommandExecuted = true;
+            Dirty = false;
+            return true;
         }
     }
 

@@ -1,7 +1,7 @@
 // Subset of alttpo/sni protos/sni/sni.proto, vendored for sni-drive.
-// Contains only the Devices and DeviceFilesystem services and the messages
-// they require. Field numbers and names match upstream exactly, so this is
-// wire-compatible with the full SNI gRPC server.
+// Contains only the Devices, DeviceControl, and DeviceFilesystem services and
+// the messages they require. Field numbers and names match upstream exactly, so
+// this is wire-compatible with the full SNI gRPC server.
 //
 // Upstream: https://github.com/alttpo/sni/blob/main/protos/sni/sni.proto
 syntax = "proto3";
@@ -11,8 +11,9 @@ option csharp_namespace = "SNI";
 option java_package = "com.github.alttpo.sni";
 
 // NOTE: upstream sni.proto has NO `package` declaration, so services are
-// registered as plain "Devices" / "DeviceFilesystem". Do not add a package
-// here or the gRPC method paths won't match SNI (Unimplemented errors).
+// registered as plain "Devices" / "DeviceControl" / "DeviceFilesystem". Do
+// not add a package here or the gRPC method paths won't match SNI
+// (Unimplemented errors).
 
 // ---------------------------------------------------------------------------
 // Shared enums
@@ -73,6 +74,31 @@ message DevicesResponse {
 
 service Devices {
   rpc ListDevices(DevicesRequest) returns (DevicesResponse);
+}
+
+// ---------------------------------------------------------------------------
+// DeviceControl service
+// ---------------------------------------------------------------------------
+
+message ResetSystemRequest {
+  string uri = 1;
+}
+
+message ResetSystemResponse {
+  string uri = 1;
+}
+
+message ResetToMenuRequest {
+  string uri = 1;
+}
+
+message ResetToMenuResponse {
+  string uri = 1;
+}
+
+service DeviceControl {
+  rpc ResetSystem(ResetSystemRequest) returns (ResetSystemResponse);
+  rpc ResetToMenu(ResetToMenuRequest) returns (ResetToMenuResponse);
 }
 
 // ---------------------------------------------------------------------------

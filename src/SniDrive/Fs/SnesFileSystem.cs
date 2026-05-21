@@ -8,9 +8,9 @@ using VolumeInfo = Fsp.Interop.VolumeInfo;
 namespace SniDrive.Fs;
 
 /// <summary>
-/// WinFsp filesystem backed by SNI's DeviceFilesystem gRPC service. Each open
-/// handle is a <see cref="FileNode"/>; file contents are buffered and flushed
-/// whole-file on close (see <see cref="FileNode"/> for the rationale).
+/// WinFsp filesystem backed by SNI's filesystem/control gRPC services. Each
+/// open handle is a <see cref="FileNode"/>; file contents are buffered and
+/// flushed whole-file on close (see <see cref="FileNode"/> for the rationale).
 ///
 /// WinFsp invokes these callbacks synchronously, so we block on the async gRPC
 /// calls. SNI serializes device access internally, so concurrency here is
@@ -22,15 +22,24 @@ public sealed class SnesFileSystem : FileSystemBase
     private const uint FILE_ATTRIBUTE_NORMAL = 0x80;
     // Win32 access-right bit: the open grants permission to read file data.
     private const uint FILE_READ_DATA = 0x0001;
+    // Win32 access-right bits: the open grants permission to write/append data.
+    private const uint FILE_WRITE_DATA = 0x0002;
+    private const uint FILE_APPEND_DATA = 0x0004;
+    // NTSTATUS value used when a hidden control rename intentionally has a side
+    // effect but is not a supported real filesystem rename.
+    private const int STATUS_NOT_SUPPORTED_LOCAL = unchecked((int)0xC00000BB);
     // Nominal capacity reported to Explorer. SNI does not expose real SD
     // free/total space, so we advertise a fixed large size.
     private const ulong NominalCapacity = 32UL * 1024 * 1024 * 1024; // 32 GB
+    private static readonly TimeSpan BootRenameDedupWindow = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan BootRenameDelay = TimeSpan.FromMilliseconds(250);
 
     private readonly SniClient _client;
     private readonly string _uri;
     private readonly Config _config;
     private readonly DirCache _dirCache;
     private readonly ContentCache _contentCache;
+    private readonly Dictionary<string, DateTime> _recentBootRenames = new(StringComparer.OrdinalIgnoreCase);
 
     public SnesFileSystem(SniClient client, string uri, Config config)
     {
@@ -62,6 +71,73 @@ public sealed class SnesFileSystem : FileSystemBase
     {
         int i = snesPath.LastIndexOf('/');
         return snesPath[(i + 1)..];
+    }
+
+    private static bool HasFileWriteAccess(uint grantedAccess)
+        => (grantedAccess & (FILE_WRITE_DATA | FILE_APPEND_DATA)) != 0;
+
+    private static bool TryGetVirtualCommand(string snesPath, out VirtualFileCommand command)
+    {
+        if (string.Equals(snesPath, "/reset.sni", StringComparison.OrdinalIgnoreCase))
+        {
+            command = VirtualFileCommand.ResetSystem;
+            return true;
+        }
+
+        if (string.Equals(snesPath, "/menu.sni", StringComparison.OrdinalIgnoreCase))
+        {
+            command = VirtualFileCommand.ResetToMenu;
+            return true;
+        }
+
+        command = VirtualFileCommand.None;
+        return false;
+    }
+
+    private static bool IsBootRename(string from, string to)
+        => string.Equals(to, from + ".boot", StringComparison.OrdinalIgnoreCase);
+
+    private bool TryReserveBootRename(string snesPath)
+    {
+        var now = DateTime.UtcNow;
+        lock (_recentBootRenames)
+        {
+            foreach (var stale in _recentBootRenames
+                .Where(kvp => now - kvp.Value > BootRenameDedupWindow)
+                .Select(kvp => kvp.Key)
+                .ToList())
+            {
+                _recentBootRenames.Remove(stale);
+            }
+
+            if (_recentBootRenames.TryGetValue(snesPath, out var last)
+                && now - last <= BootRenameDedupWindow)
+            {
+                return false;
+            }
+
+            _recentBootRenames[snesPath] = now;
+            return true;
+        }
+    }
+
+    private void QueueBootFile(string snesPath)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                // Let the rename rejection get back to Windows before BootFile
+                // resets/boots the device and Explorer refreshes the handle.
+                await Task.Delay(BootRenameDelay);
+                Log.Info($"BootFile {snesPath} (via .boot rename)");
+                await _client.BootFileAsync(_uri, snesPath);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"boot {snesPath} failed: {ex.Message}");
+            }
+        });
     }
 
     /// <summary>Block on an async gRPC call inside a synchronous WinFsp callback.</summary>
@@ -167,7 +243,18 @@ public sealed class SnesFileSystem : FileSystemBase
         }
 
         bool isDir = entry.Type == DirEntryType.Directory;
-        var node = new FileNode { Path = snes, IsDirectory = isDir };
+        var virtualCommand = VirtualFileCommand.None;
+        if (!isDir && HasFileWriteAccess(grantedAccess))
+            TryGetVirtualCommand(snes, out virtualCommand);
+        var node = new FileNode { Path = snes, IsDirectory = isDir, VirtualCommand = virtualCommand };
+
+        if (virtualCommand != VirtualFileCommand.None)
+        {
+            Log.Debug($"Open virtual command file {snes}");
+            fileNode = node;
+            FillFileInfo(out fileInfo, false, 0);
+            return STATUS_SUCCESS;
+        }
 
         // SNI's ReadDirectory carries no size, and Explorer decides how many
         // bytes to copy from the size we report at open time. We must report a
@@ -223,6 +310,14 @@ public sealed class SnesFileSystem : FileSystemBase
         // thrown away. Reset to an empty, dirty buffer WITHOUT fetching the old
         // bytes — this is the fast path for overwriting a file for testing.
         var node = (FileNode)fileNode0;
+        if (node.VirtualCommand != VirtualFileCommand.None)
+        {
+            node.InitEmpty();
+            Log.Debug($"Overwrite virtual command file {node.Path}");
+            FillFileInfo(out fileInfo, false, 0);
+            return STATUS_SUCCESS;
+        }
+
         node.InitEmpty();
         Log.Debug($"Overwrite {node.Path} (truncated, no fetch)");
         FillFileInfo(out fileInfo, false, 0);
@@ -238,6 +333,21 @@ public sealed class SnesFileSystem : FileSystemBase
         normalizedName = null;
         var snes = ToSnesPath(fileName);
         bool isDir = (createOptions & FILE_DIRECTORY_FILE) != 0;
+        if (!isDir && TryGetVirtualCommand(snes, out var command))
+        {
+            var virtualNode = new FileNode
+            {
+                Path = snes,
+                IsDirectory = false,
+                VirtualCommand = command,
+            };
+            virtualNode.InitEmpty();
+            fileNode = virtualNode;
+            FillFileInfo(out fileInfo, false, 0);
+            _dirCache.Invalidate(ParentOf(snes));
+            Log.Debug($"Create virtual command file {snes}");
+            return STATUS_SUCCESS;
+        }
 
         try
         {
@@ -284,6 +394,12 @@ public sealed class SnesFileSystem : FileSystemBase
     public override int GetFileInfo(object fileNode0, object fileDesc, out FileInfo fileInfo)
     {
         var node = (FileNode)fileNode0;
+        if (node.VirtualCommand != VirtualFileCommand.None)
+        {
+            FillFileInfo(out fileInfo, false, 0);
+            return STATUS_SUCCESS;
+        }
+
         // Prefer the live buffer; otherwise a cached known size; else 0.
         ulong size = node.Loaded
             ? (ulong)node.Length
@@ -296,6 +412,12 @@ public sealed class SnesFileSystem : FileSystemBase
         object fileNode0, object fileDesc, IntPtr buffer, ulong offset, uint length, out uint bytesTransferred)
     {
         var node = (FileNode)fileNode0;
+        if (node.VirtualCommand != VirtualFileCommand.None)
+        {
+            bytesTransferred = 0;
+            return STATUS_END_OF_FILE;
+        }
+
         EnsureLoaded(node);
         bytesTransferred = (uint)node.ReadInto(buffer, offset, length);
         if (bytesTransferred == 0 && offset >= (ulong)node.Length)
@@ -329,6 +451,14 @@ public sealed class SnesFileSystem : FileSystemBase
         out uint bytesTransferred, out FileInfo fileInfo)
     {
         var node = (FileNode)fileNode0;
+        if (node.VirtualCommand != VirtualFileCommand.None)
+        {
+            node.MarkVirtualWrite();
+            bytesTransferred = length;
+            FillFileInfo(out fileInfo, false, 0);
+            return STATUS_SUCCESS;
+        }
+
         // For a partial overwrite of an existing file we must have current
         // contents first; for a brand-new/truncated file the buffer is already
         // authoritative.
@@ -352,6 +482,13 @@ public sealed class SnesFileSystem : FileSystemBase
         object fileNode0, object fileDesc, ulong newSize, bool setAllocationSize, out FileInfo fileInfo)
     {
         var node = (FileNode)fileNode0;
+        if (node.VirtualCommand != VirtualFileCommand.None)
+        {
+            node.MarkVirtualWrite();
+            FillFileInfo(out fileInfo, false, 0);
+            return STATUS_SUCCESS;
+        }
+
         if (!setAllocationSize)
         {
             if (!node.Loaded) EnsureLoaded(node);
@@ -378,6 +515,15 @@ public sealed class SnesFileSystem : FileSystemBase
     private void FlushNode(FileNode node)
     {
         if (node.IsDirectory) return;
+        if (node.VirtualCommand != VirtualFileCommand.None)
+        {
+            if (!node.TryConsumeVirtualCommand()) return;
+            Log.Info($"virtual command {node.Path}: {DescribeVirtualCommand(node.VirtualCommand)}");
+            ExecuteVirtualCommand(node.VirtualCommand);
+            _dirCache.Invalidate(ParentOf(node.Path));
+            return;
+        }
+
         var data = node.TakeForFlush();
         if (data is null) return;
         Log.Debug($"PutFile {node.Path} ({data.Length} bytes)");
@@ -387,12 +533,44 @@ public sealed class SnesFileSystem : FileSystemBase
         _contentCache.Put(node.Path, data);
     }
 
+    private void ExecuteVirtualCommand(VirtualFileCommand command)
+    {
+        switch (command)
+        {
+            case VirtualFileCommand.ResetSystem:
+                Wait(_client.ResetSystemAsync(_uri));
+                break;
+            case VirtualFileCommand.ResetToMenu:
+                Wait(_client.ResetToMenuAsync(_uri));
+                break;
+        }
+    }
+
+    private static string DescribeVirtualCommand(VirtualFileCommand command)
+        => command switch
+        {
+            VirtualFileCommand.ResetSystem => "ResetSystem",
+            VirtualFileCommand.ResetToMenu => "ResetToMenu",
+            _ => command.ToString(),
+        };
+
     public override void Cleanup(
         object fileNode0, object fileDesc, string fileName, uint flags)
     {
         var node = (FileNode)fileNode0;
 
         Log.Debug($"Cleanup {node.Path} flags=0x{flags:X} delete={(flags & CleanupDelete) != 0}");
+
+        if (node.VirtualCommand != VirtualFileCommand.None)
+        {
+            if ((flags & CleanupDelete) == 0)
+            {
+                try { FlushNode(node); }
+                catch (Exception ex) { Log.Warn($"virtual command {node.Path} failed: {ex.Message}"); }
+            }
+            _dirCache.Invalidate(ParentOf(node.Path));
+            return;
+        }
 
         if ((flags & CleanupDelete) != 0)
         {
@@ -458,6 +636,24 @@ public sealed class SnesFileSystem : FileSystemBase
         // form (e.g. /TEST/MMR.SMC) that the case-sensitive FAT card rejects.
         var from = node.Path;
         var to = ToSnesPath(newFileName);
+
+        if (!node.IsDirectory && IsBootRename(from, to))
+        {
+            if (TryReserveBootRename(from))
+            {
+                QueueBootFile(from);
+            }
+            else
+            {
+                Log.Debug($"BootFile {from} suppressed duplicate .boot rename");
+            }
+
+            _dirCache.Invalidate(ParentOf(from));
+            // The boot command is the intended side effect; reject the rename so
+            // the SD-card filename remains unchanged and Windows refreshes back
+            // to the original name.
+            return STATUS_NOT_SUPPORTED_LOCAL;
+        }
 
         // The FXPak's mv only renames a file within its existing folder; it
         // cannot move between folders. Reject cross-folder renames with a
